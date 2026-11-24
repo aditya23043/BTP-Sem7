@@ -1,0 +1,4 @@
+caching the valid cuts for each node
+why not the optimal cell caching problem? there isnt as much room for re-usabiliy as with the above problem
+
+initially starting with k=3 so that the canonical truth table making is not very expensive

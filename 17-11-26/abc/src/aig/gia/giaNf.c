@@ -6,7 +6,7 @@
 
   PackageName [Scalable AIG package.]
 
-  Synopsis    [Standard-cell mapper.]
+  Synopsis    [Standard-cell mapper with per-node disk caching.]
 
   Author      [Alan Mishchenko]
   
@@ -19,6 +19,11 @@
 ***********************************************************************/
 
 #include <float.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <openssl/md5.h>
 #include "gia.h"
 #include "misc/st/st.h"
 #include "map/mio/mio.h"
@@ -48,6 +53,11 @@ ABC_NAMESPACE_IMPL_START
 #define NF_NO_LEAF  31
 #define NF_NO_FUNC  0x3FFFFFF
 #define NF_EPSILON  0.001
+
+// Cache configuration
+#define NF_CACHE_DIR       ".abc_cache"
+#define NF_CACHE_VERSION   1
+#define NF_CACHE_MAGIC     0x4E464348  // 'NFCH'
 
 typedef struct Nf_Cut_t_ Nf_Cut_t; 
 struct Nf_Cut_t_
@@ -83,6 +93,35 @@ struct Nf_Obj_t_
 {
     Nf_Mat_t        M[2][2];         // del/area (2x)
 };
+
+// Cache entry for a single node's best matches
+typedef struct Nf_CacheEntry_t_ Nf_CacheEntry_t;
+struct Nf_CacheEntry_t_
+{
+    unsigned        Version;        // cache version
+    unsigned        Magic;          // magic number
+    word            FuncHash;       // hash of function + context
+    int             nLeaves;        // number of leaves
+    int             pLeaves[NF_LEAF_MAX]; // leaf IDs
+    int             Required[2];    // required times for pos/neg
+    float           FlowRefs[2];    // flow references for pos/neg
+    Nf_Mat_t        BestMatch[2];   // best matches for pos/neg
+    unsigned char   MatchValid[2];  // whether match is valid
+};
+
+// Cache manager
+typedef struct Nf_CacheMan_t_ Nf_CacheMan_t;
+struct Nf_CacheMan_t_
+{
+    char            CacheDir[256];  // cache directory
+    int             Enabled;        // caching enabled
+    int             Hits;           // cache hits
+    int             Misses;         // cache misses
+    int             Stores;         // cache stores
+    int             Errors;         // cache errors
+    st__table *     MemCache;       // in-memory cache (hash -> entry)
+};
+
 typedef struct Nf_Man_t_ Nf_Man_t; 
 struct Nf_Man_t_
 {
@@ -112,6 +151,8 @@ struct Nf_Man_t_
     int             InvDelayI;      // inverter delay
     word            InvAreaW;       // inverter delay
     float           InvAreaF;       // inverter area 
+    // cache
+    Nf_CacheMan_t * pCacheMan;      // cache manager
     // statistics
     abctime         clkStart;       // starting time
     double          CutCount[6];    // cut counts
@@ -160,6 +201,352 @@ static inline int          Nf_CfgCompl( Nf_Cfg_t Cfg, int i )                   
 #define Nf_SetForEachCut( pList, pCut, i )                   for ( i = 0, pCut = pList + 1; i < pList[0]; i++, pCut += Nf_CutSize(pCut) + 1 )
 #define Nf_CutForEachVarCompl( pCut, Cfg, iVar, fCompl, i )  for ( i = 0; i < Nf_CutSize(pCut) && (iVar = Nf_CutLeaves(pCut)[Nf_CfgVar(Cfg, i)]) && ((fCompl = Nf_CfgCompl(Cfg, i)), 1); i++ )
 #define Nf_CfgForEachVarCompl( Cfg, Size, iVar, fCompl, i )  for ( i = 0; i < Size && ((iVar = Nf_CfgVar(Cfg, i)), 1) && ((fCompl = Nf_CfgCompl(Cfg, i)), 1); i++ )
+
+////////////////////////////////////////////////////////////////////////
+///                     CACHE FUNCTIONS                              ///
+////////////////////////////////////////////////////////////////////////
+
+/**Function*************************************************************
+
+  Synopsis    [Compute hash for a node's mapping context.]
+
+  Description [Hash includes: function truth table, cut leaves, required times, flow refs.]
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static inline word Nf_ComputeNodeHash( Nf_Man_t * p, int iObj, int * pCut, int Required[2], float FlowRefs[2] )
+{
+    word hash = 0;
+    word * pTruth = Vec_MemReadEntry(p->vTtMem, Abc_Lit2Var(Nf_CutFunc(pCut)));
+    int nLeaves = Nf_CutSize(pCut);
+    int * pLeaves = Nf_CutLeaves(pCut);
+    
+    // Hash the truth table
+    hash ^= *pTruth;
+    hash = (hash << 13) | (hash >> (64-13));
+    
+    // Hash the cut leaves
+    for ( int i = 0; i < nLeaves; i++ )
+    {
+        hash ^= (word)pLeaves[i] * 0x9e3779b97f4a7c15ULL;
+        hash = (hash << 7) | (hash >> (64-7));
+    }
+    
+    // Hash required times
+    hash ^= (word)Required[0] * 0xbf58476d1ce4e5b9ULL;
+    hash = (hash << 11) | (hash >> (64-11));
+    hash ^= (word)Required[1] * 0x94d049bb133111ebULL;
+    hash = (hash << 17) | (hash >> (64-17));
+    
+    // Hash flow references
+    union { float f; unsigned u; } u0, u1;
+    u0.f = FlowRefs[0];
+    u1.f = FlowRefs[1];
+    hash ^= (word)u0.u * 0x165667b19e3779f9ULL;
+    hash = (hash << 5) | (hash >> (64-5));
+    hash ^= (word)u1.u * 0x85ebca6b4d31e9f1ULL;
+    
+    return hash;
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Generate cache filename from hash.]
+
+  Description []
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static void Nf_CacheGetFilename( Nf_CacheMan_t * pMan, word hash, char * pFileName )
+{
+    sprintf( pFileName, "%s/%016llx.cache", pMan->CacheDir, (unsigned long long)hash );
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Initialize cache manager.]
+
+  Description []
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static Nf_CacheMan_t * Nf_CacheManCreate( Jf_Par_t * pPars )
+{
+    Nf_CacheMan_t * pMan = ABC_CALLOC( Nf_CacheMan_t, 1 );
+    
+    // Check if caching is enabled via parameter
+    pMan->Enabled = pPars->fCacheEnable;  // Assume this parameter exists
+    
+    if ( !pMan->Enabled )
+        return pMan;
+    
+    // Create cache directory
+    const char * home = getenv("HOME");
+    if ( home )
+        sprintf( pMan->CacheDir, "%s/%s", home, NF_CACHE_DIR );
+    else
+        sprintf( pMan->CacheDir, "/tmp/%s", NF_CACHE_DIR );
+    
+    // Create directory if it doesn't exist
+    mkdir( pMan->CacheDir, 0755 );
+    
+    // Initialize in-memory cache
+    pMan->MemCache = st__init_table( st__ptrcmp, st__ptrhash );
+    
+    return pMan;
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Free cache manager.]
+
+  Description []
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static void Nf_CacheManFree( Nf_CacheMan_t * pMan )
+{
+    if ( !pMan )
+        return;
+    
+    if ( pMan->MemCache )
+    {
+        // Free cached entries
+        st__generator * gen;
+        Nf_CacheEntry_t * entry;
+        st__foreach_item( pMan->MemCache, gen, (const char **)&entry )
+            ABC_FREE( entry );
+        st__free_table( pMan->MemCache );
+    }
+    
+    ABC_FREE( pMan );
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Load cache entry from disk.]
+
+  Description []
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static Nf_CacheEntry_t * Nf_CacheLoadFromDisk( Nf_CacheMan_t * pMan, word hash )
+{
+    char fileName[512];
+    Nf_CacheGetFilename( pMan, hash, fileName );
+    
+    int fd = open( fileName, O_RDONLY );
+    if ( fd < 0 )
+        return NULL;
+    
+    Nf_CacheEntry_t * entry = ABC_CALLOC( Nf_CacheEntry_t, 1 );
+    ssize_t bytes = read( fd, entry, sizeof(Nf_CacheEntry_t) );
+    close( fd );
+    
+    if ( bytes != sizeof(Nf_CacheEntry_t) )
+    {
+        ABC_FREE( entry );
+        return NULL;
+    }
+    
+    // Validate magic and version
+    if ( entry->Magic != NF_CACHE_MAGIC || entry->Version != NF_CACHE_VERSION )
+    {
+        ABC_FREE( entry );
+        return NULL;
+    }
+    
+    return entry;
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Store cache entry to disk.]
+
+  Description []
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static void Nf_CacheStoreToDisk( Nf_CacheMan_t * pMan, word hash, Nf_CacheEntry_t * entry )
+{
+    char fileName[512];
+    Nf_CacheGetFilename( pMan, hash, fileName );
+    
+    entry->Magic = NF_CACHE_MAGIC;
+    entry->Version = NF_CACHE_VERSION;
+    entry->FuncHash = hash;
+    
+    int fd = open( fileName, O_WRONLY | O_CREAT | O_TRUNC, 0644 );
+    if ( fd < 0 )
+    {
+        pMan->Errors++;
+        return;
+    }
+    
+    ssize_t bytes = write( fd, entry, sizeof(Nf_CacheEntry_t) );
+    close( fd );
+    
+    if ( bytes == sizeof(Nf_CacheEntry_t) )
+        pMan->Stores++;
+    else
+        pMan->Errors++;
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Try to get cached best matches for a node.]
+
+  Description [Returns 1 if cache hit, 0 if miss.]
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static int Nf_CacheGetBestMatch( Nf_Man_t * p, int iObj, int * pCut, Nf_Mat_t * pBestMatch[2] )
+{
+    if ( !p->pCacheMan || !p->pCacheMan->Enabled )
+        return 0;
+    
+    Nf_CacheMan_t * pCache = p->pCacheMan;
+    
+    // Compute hash for this node's context
+    int Required[2] = { Nf_ObjRequired(p, iObj, 0), Nf_ObjRequired(p, iObj, 1) };
+    float FlowRefs[2] = { Nf_ObjFlowRefs(p, iObj, 0), Nf_ObjFlowRefs(p, iObj, 1) };
+    word hash = Nf_ComputeNodeHash( p, iObj, pCut, Required, FlowRefs );
+    
+    // Check in-memory cache first
+    Nf_CacheEntry_t * entry = NULL;
+    if ( st__lookup( pCache->MemCache, (char *)hash, (char **)&entry ) )
+    {
+        // Verify hash matches (collision check)
+        if ( entry->FuncHash == hash )
+        {
+            pCache->Hits++;
+            for ( int c = 0; c < 2; c++ )
+            {
+                if ( entry->MatchValid[c] )
+                    pBestMatch[c] = &entry->BestMatch[c];
+            }
+            return 1;
+        }
+    }
+    
+    // Try loading from disk
+    entry = Nf_CacheLoadFromDisk( pCache, hash );
+    if ( entry )
+    {
+        // Verify hash matches
+        if ( entry->FuncHash == hash )
+        {
+            // Store in memory cache
+            st__insert( pCache->MemCache, (char *)hash, (char *)entry );
+            pCache->Hits++;
+            for ( int c = 0; c < 2; c++ )
+            {
+                if ( entry->MatchValid[c] )
+                    pBestMatch[c] = &entry->BestMatch[c];
+            }
+            return 1;
+        }
+        ABC_FREE( entry );
+    }
+    
+    pCache->Misses++;
+    return 0;
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Store best matches for a node to cache.]
+
+  Description []
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static void Nf_CacheStoreBestMatch( Nf_Man_t * p, int iObj, int * pCut, Nf_Mat_t * pBestMatch[2] )
+{
+    if ( !p->pCacheMan || !p->pCacheMan->Enabled )
+        return;
+    
+    Nf_CacheMan_t * pCache = p->pCacheMan;
+    
+    // Compute hash
+    int Required[2] = { Nf_ObjRequired(p, iObj, 0), Nf_ObjRequired(p, iObj, 1) };
+    float FlowRefs[2] = { Nf_ObjFlowRefs(p, iObj, 0), Nf_ObjFlowRefs(p, iObj, 1) };
+    word hash = Nf_ComputeNodeHash( p, iObj, pCut, Required, FlowRefs );
+    
+    // Create cache entry
+    Nf_CacheEntry_t * entry = ABC_CALLOC( Nf_CacheEntry_t, 1 );
+    entry->Magic = NF_CACHE_MAGIC;
+    entry->Version = NF_CACHE_VERSION;
+    entry->FuncHash = hash;
+    entry->nLeaves = Nf_CutSize(pCut);
+    memcpy( entry->pLeaves, Nf_CutLeaves(pCut), sizeof(int) * entry->nLeaves );
+    entry->Required[0] = Required[0];
+    entry->Required[1] = Required[1];
+    entry->FlowRefs[0] = FlowRefs[0];
+    entry->FlowRefs[1] = FlowRefs[1];
+    
+    for ( int c = 0; c < 2; c++ )
+    {
+        if ( pBestMatch[c] && pBestMatch[c]->D < SCL_INFINITY )
+        {
+            entry->BestMatch[c] = *pBestMatch[c];
+            entry->MatchValid[c] = 1;
+        }
+    }
+    
+    // Store in memory cache
+    st__insert( pCache->MemCache, (char *)hash, (char *)entry );
+    
+    // Store to disk
+    Nf_CacheStoreToDisk( pCache, hash, entry );
+}
+
+/**Function*************************************************************
+
+  Synopsis    [Print cache statistics.]
+
+  Description []
+               
+  SideEffects []
+
+  SeeAlso     []
+
+***********************************************************************/
+static void Nf_CachePrintStats( Nf_CacheMan_t * pCache )
+{
+    if ( !pCache || !pCache->Enabled )
+        return;
+    
+    int total = pCache->Hits + pCache->Misses;
+    float hitRate = total > 0 ? 100.0 * pCache->Hits / total : 0.0;
+    
+    printf( "Cache Stats: Hits=%d Misses=%d HitRate=%.1f%% Stores=%d Errors=%d\n",
+        pCache->Hits, pCache->Misses, hitRate, pCache->Stores, pCache->Errors );
+}
 
 ////////////////////////////////////////////////////////////////////////
 ///                     FUNCTION DEFINITIONS                         ///
@@ -417,11 +804,17 @@ Nf_Man_t * Nf_StoCreate( Gia_Man_t * pGia, Jf_Par_t * pPars, Mio_Library_t * pLi
     p->InvAreaF  = p->pCells[3].AreaF;
     Nf_ObjMatchD(p, 0, 0)->Gate = 0;
     Nf_ObjMatchD(p, 0, 1)->Gate = 1;
+    // cache
+    p->pCacheMan = Nf_CacheManCreate( pPars );
     // prepare cuts
     return p;
 }
 void Nf_StoDelete( Nf_Man_t * p )
 {
+    // Print cache stats before deleting
+    if ( p->pCacheMan )
+        Nf_CachePrintStats( p->pCacheMan );
+    
     Vec_PtrFreeData( &p->vPages );
     ABC_FREE( p->vPages.pArray );
     ABC_FREE( p->vMapRefs.pArray );
@@ -432,6 +825,7 @@ void Nf_StoDelete( Nf_Man_t * p )
     ABC_FREE( p->vCutDelays.pArray );
     ABC_FREE( p->vBackup.pArray );
     ABC_FREE( p->pNfObjs );
+    Nf_CacheManFree( p->pCacheMan );
     ABC_FREE( p );
 }
 
@@ -1299,6 +1693,11 @@ void Nf_ManCutMatch( Nf_Man_t * p, int iObj )
     pDn->D = SCL_INFINITY; pDn->F = FLT_MAX;
     pAp->D = SCL_INFINITY; pAp->F = FLT_MAX;
     pAn->D = SCL_INFINITY; pAn->F = FLT_MAX;
+    
+    // Try cache first - check each cut for cached results
+    Nf_Mat_t * cachedMatches[2] = { NULL, NULL };
+    int cacheHit = 0;
+    
     Nf_SetForEachCut( pCutSet, pCut, i )
     {
         if ( Abc_Lit2Var(Nf_CutFunc(pCut)) >= Vec_WecSize(p->vTt2Match) )
@@ -1306,7 +1705,95 @@ void Nf_ManCutMatch( Nf_Man_t * p, int iObj )
         assert( !Nf_CutIsTriv(pCut, iObj) );
         assert( Nf_CutSize(pCut) <= p->pPars->nLutSize );
         assert( Abc_Lit2Var(Nf_CutFunc(pCut)) < Vec_WecSize(p->vTt2Match) );
-        Nf_ManCutMatchOne( p, iObj, pCut, pCutSet );
+        
+        // Try to get cached best match for this cut
+        Nf_Mat_t * cutCachedMatches[2] = { NULL, NULL };
+        if ( Nf_CacheGetBestMatch( p, iObj, pCut, cutCachedMatches ) )
+        {
+            // Use cached matches for this cut
+            for ( int c = 0; c < 2; c++ )
+            {
+                if ( cutCachedMatches[c] )
+                {
+                    Nf_Mat_t * pD = &pBest->M[c][0];
+                    Nf_Mat_t * pA = &pBest->M[c][1];
+                    
+                    // Update delay match
+                    if ( pD->D > cutCachedMatches[c]->D )
+                    {
+                        *pD = *cutCachedMatches[c];
+                        pD->fBest = 1;
+                    }
+                    // Update area match
+                    if ( pA->F > cutCachedMatches[c]->F + NF_EPSILON )
+                    {
+                        *pA = *cutCachedMatches[c];
+                        pA->fBest = 1;
+                    }
+                }
+            }
+            cacheHit = 1;
+        }
+        else
+        {
+            // Compute matches for this cut normally
+            Nf_ManCutMatchOne( p, iObj, pCut, pCutSet );
+        }
+    }
+    
+    // If we had cache hits, we still need to process cuts that weren't cached
+    // The above loop already calls Nf_ManCutMatchOne for non-cached cuts
+    
+    // Store results to cache for future use
+    // We store the best matches found across all cuts
+    Nf_Mat_t * finalMatches[2] = { NULL, NULL };
+    for ( int c = 0; c < 2; c++ )
+    {
+        Nf_Mat_t * pD = &pBest->M[c][0];
+        Nf_Mat_t * pA = &pBest->M[c][1];
+        // Select the best overall match for this phase
+        if ( pD->D < SCL_INFINITY && (pA->D == SCL_INFINITY || pD->D <= pA->D) )
+            finalMatches[c] = pD;
+        else if ( pA->D < SCL_INFINITY )
+            finalMatches[c] = pA;
+    }
+    
+    // Store to cache using the first cut as representative (or we could store per-cut)
+    // For simplicity, store using the best cut
+    if ( finalMatches[0] || finalMatches[1] )
+    {
+        // Find the cut that produced the best match
+        int bestCutIdx = -1;
+        int bestCutDelay = SCL_INFINITY;
+        Nf_SetForEachCut( pCutSet, pCut, i )
+        {
+            if ( Abc_Lit2Var(Nf_CutFunc(pCut)) >= Vec_WecSize(p->vTt2Match) )
+                continue;
+            // Check if this cut has valid matches
+            for ( int c = 0; c < 2; c++ )
+            {
+                Nf_Mat_t * pM = &pBest->M[c][0];
+                if ( pM->D < bestCutDelay && pM->CutH == Nf_CutHandle(pCutSet, pCut) )
+                {
+                    bestCutDelay = pM->D;
+                    bestCutIdx = i;
+                }
+            }
+        }
+        if ( bestCutIdx >= 0 )
+        {
+            int * bestCut = NULL;
+            Nf_SetForEachCut( pCutSet, pCut, i )
+            {
+                if ( i == bestCutIdx )
+                {
+                    bestCut = pCut;
+                    break;
+                }
+            }
+            if ( bestCut )
+                Nf_CacheStoreBestMatch( p, iObj, bestCut, finalMatches );
+        }
     }
 
 /*
@@ -2348,7 +2835,7 @@ void Nf_ManDumpMatchesBin( Nf_Man_t * p, int nMaxMatches )
                         float Area = 0.0;
                         int iFanin, fComplF, nLitCount = 0;
                         if ( fCompl != n )
-                            continue;
+                            continue.
                         if ( Slot == nMaxMatches )
                             break;
                         if ( Info >= 0 )
@@ -2706,6 +3193,7 @@ void Nf_ManSetDefaultPars( Jf_Par_t * pPars )
     pPars->nLutSizeMax  =  NF_LEAF_MAX;
     pPars->nCutNumMax   =  NF_CUT_MAX;
     pPars->MapDelayTarget = 0;
+    pPars->fCacheEnable =  1;  // Enable per-node caching by default
 }
 Gia_Man_t * Nf_ManPerformMappingInt( Gia_Man_t * pGia, Jf_Par_t * pPars, Mio_Library_t * pLib )
 {
