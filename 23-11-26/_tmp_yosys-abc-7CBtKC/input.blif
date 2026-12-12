@@ -1,0 +1,24 @@
+.model netlist
+.inputs ys__n0 ys__n1 ys__n3
+.outputs ys__n7
+# ys__n0     \a
+# ys__n1     \b
+# ys__n2     $test.v:6$and$1_Y
+# ys__n3     \c
+# ys__n4     $test.v:6$and$2_Y
+# ys__n5     $test.v:6$or$3_Y
+# ys__n6     $test.v:6$and$4_Y
+# ys__n7     \y
+.names ys__n0 ys__n1 ys__n2
+11 1
+.names ys__n1 ys__n3 ys__n4
+11 1
+.names ys__n2 ys__n4 ys__n5
+-1 1
+1- 1
+.names ys__n3 ys__n0 ys__n6
+11 1
+.names ys__n5 ys__n6 ys__n7
+-1 1
+1- 1
+.end

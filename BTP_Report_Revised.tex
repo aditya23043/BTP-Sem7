@@ -1,0 +1,1039 @@
+\documentclass[12pt]{report}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage[hidelinks]{hyperref}
+\usepackage{graphicx}
+
+\usepackage{tikz}
+\usepackage{listings}
+\usepackage{float}
+\usepackage{booktabs}
+\usetikzlibrary{positioning,shapes.geometric}
+
+\usepackage{inconsolata}      % Sets Inconsolata as the default \ttfamily font
+\lstset{
+  basicstyle = \ttfamily\small,
+  columns = fullflexible,     % Prevents awkward spacing between characters
+  keepspaces = true,          % Preserves indentation spaces
+  upquote = true              % Renders straight quotes (' and ") instead of curly ones
+}
+
+
+\setlength{\parindent}{10pt}
+\setlength{\parskip}{8pt}
+\onehalfspacing
+
+\begin{document}
+
+% Title Page
+
+\begin{titlepage}
+
+    \centering
+    {\LARGE \textbf{Automatic Standard Cell Generation for\\Digital Circuit
+    Optimization\\}}
+
+    \vspace{2.5cm}
+
+    \vspace{0.5cm}
+
+    {\Large \textbf{Arnav Gupta}\\}
+    {\large Roll No. 2023126\\}
+    \vspace{0.5cm}
+
+    {\Large \textbf{Aditya Gautam}\\}
+    {\large Roll No. 2023043\\}
+
+
+    \vspace{2.5cm}
+
+    {\normalsize
+        BTP Report submitted in partial fulfillment\\
+        of the requirements for the degree of\\
+        B.Tech in Electronics \& VLSI Engineering\\
+    }
+
+    \vspace{2.5cm}
+
+    \textbf{BTP Track}\\
+    {\Large Research Track\\}
+
+    \vspace{1.5cm}
+
+    \textbf{BTP Advisor}\\
+    {\Large Prof. Sneh Saurabh\\}
+
+    \vfill
+
+    \textbf{Indraprastha Institute of Information Technology}\\
+    New Delhi
+
+    \vspace{1.5cm}
+
+\end{titlepage}
+
+% Declaration and Certificate Page
+{
+    \begin{center}
+        \LARGE \textbf{Student's Declaration}
+    \end{center}
+
+    \vspace{2cm}
+
+    I hereby declare that the work presented in the report entitled 
+    \textbf{``Automatic Standard Cell Generation for Digital Circuit Optimization''} submitted by us 
+    for the partial fulfillment of the requirements for the degree of 
+    \textit{Bachelor of Technology in Electronics \& VLSI Engineering} at 
+    Indraprastha Institute of Information Technology, Delhi, is an 
+    authentic record of our work carried out under the guidance of 
+    \textbf{Prof. Sneh Saurabh}. Due acknowledgements have been given 
+    in the report to all material used. This work has not been submitted 
+    anywhere else for the reward of any other degree.
+
+    \vspace{2cm}
+
+    \noindent
+    Arnav Gupta \\
+    Aditya Gautam
+    
+    \vspace{2cm}
+
+    \begin{center}
+        \LARGE \textbf{Certificate}
+    \end{center}
+
+    \vspace{2cm}
+    \noindent 
+    This is to certify that the above statement made by the candidates is
+    correct to the best of my knowledge
+
+    \vspace{2cm}
+
+    \noindent
+    Prof. Sneh Saurabh{\hfill}Date: 25/07/2026
+}
+
+% Abstract Page
+{
+    \chapter*{\centering Abstract}
+
+    Conventional standard cell libraries offer a finite set of drive strengths, which can limit timing optimization under specific input-slew and output-load conditions. This work investigates additional cell choices as a means of reducing delay and unresolved timing violations. An earlier simulation-based transistor-sizing approach demonstrated delay improvements but encountered physical layout and area limitations. We subsequently evaluated static library expansion using interpolated cell models and physically implemented, characterized intermediate inverter cells. Among 20 baseline timing-failing runs, each expanded library reduced delay in 13 cases; the synthetic library recovered two cases to zero reported worst negative slack and total negative slack. Added-cell usage confirms that the extra choices are selected in the mapped designs, with power evaluated as a trade-off. Building on these results, we investigate a dynamic library that generates or retrieves cells on demand during synthesis. A system-level caching mechanism has been implemented at the Yosys-ABC boundary as an initial proof of concept. Per-cell candidate generation, physical realization, characterization, and integration of the cache with the proposed dynamic cell generation flow remain future work. 
+
+    \vspace{2cm}
+
+    \noindent
+    \textbf{Keywords:} Standard Cell Libraries, Timing Optimization, Library Expansion, On-Demand Generation.
+
+}
+
+\newpage
+
+% Acknowledgements
+{
+    \vfill
+
+    \chapter*{\centering Acknowledgment}
+
+    \noindent
+    We would like to express our sincere gratitude to our supervisor,
+    \textbf{Prof. Sneh Saurabh} for their valuable guidance, support and time.
+    The knowledge shared to us by him helped us in critically analysing the
+    concepts and understand the motivation behind it. Finally, we would like to
+    acknowlege the faculy and colleagues who provided valuable feedback during
+    the project
+
+    \vspace{2cm}
+
+    \vfill
+
+    \vspace{2cm}
+
+}
+
+% TOC
+{
+    \tableofcontents
+    \newpage
+}
+
+% Intro
+{
+    \chapter{Introduction}
+
+    Standard cell libraries contain pre-designed logic blocks used by Electronic Design Automation (EDA) tools. They describe cells at different Process, Voltage, and Temperature (PVT) conditions. In a typical VLSI flow, a hardware description in RTL is mapped to a gate-level netlist using these cells. Synthesis and Static Timing Analysis (STA) evaluate the implementation against timing requirements, while optimization selects among the available cell strengths. However, a finite set of strengths may not provide the most suitable choice for every input slew and output load.
+
+    This project investigates whether additional cell choices can improve delay when the baseline synthesis flow cannot meet a specified clock constraint. Following an earlier study of direct transistor sizing, we evaluate static library expansion using interpolated cells and physically implemented intermediate inverters. We then propose on-demand cell generation during synthesis, where a suitable cell could be generated or retrieved from a cache for an individual instance.
+
+    \section{Motivation}
+
+    A key motivation for this work is that the finite drive strengths in a conventional standard cell library can limit delay optimization under specific instantiation conditions. When synthesis leaves negative slack with the available choices, an intermediate strength may provide a useful operating point. The immediate objective is to examine whether such additional choices reduce critical-path delay and timing violations, while considering power as an implementation trade-off.
+
+    Static expansion allows this idea to be evaluated within an existing synthesis flow. The observed timing improvements motivate a more adaptive approach in which cells are supplied according to the requirements of a particular instance. On-demand generation and reuse through a cache could provide targeted choices without preparing every possible cell in advance. Realizing this approach requires coordination between synthesis, transistor sizing, physical design, and characterization.
+
+
+    \section{Background}
+
+     Standard cell library contains a description for all cells at a
+    specific PVT corner. The function and behavior of each cell are
+    described by measurement information about timing, power, leakage,
+    area, and more. During the characterization process, each cell is
+    simulated and analyzed for different timing arcs, output loads, and
+    input transitions. The library has a well-defined format and serves as
+    an input for many tools in the EDA flow. 
+
+    Nonlinear delay model (NLDM) tables describe propagation delay and output transition as functions of input slew and output load, providing the context for candidate-cell comparisons.
+
+    Quality of Results (QoR) is evaluated using Power, Performance, and Area (PPA) metrics. This work focuses on timing improvement while examining the associated implementation trade-offs.
+
+    Static Timing Analysis (STA) checks timing requirements using the netlist, cell models, and constraints. Slack indicates whether timing is met and guides optimization.
+
+    Machine Learning (ML) supported delay modelling in the earlier approach. The proposed dynamic flow would predict transistor widths from a performance target and instantiation conditions; this predictor remains future work.
+
+    \section{Problem Statement}
+
+    Conventional standard cell libraries provide a fixed set of drive strengths. For a particular input slew, output load, and timing requirement, a suitable intermediate choice may be absent. The problem addressed in this work is whether extending the available choices can reduce delay and unresolved timing violations under the same synthesis constraints.
+
+    Static expansion is evaluated using synthetic cells and physically implemented inverters. The next objective is per-cell generation: set an area--delay target, predict transistor widths, and return a generated or cached candidate to synthesis. This dynamic flow remains proposed; current progress is tracing Yosys/ABC cell selection.
+
+}
+
+\chapter{Previous Approach}
+\label{chap:previous-approach}
+
+\section{Summary}
+
+The previous phase of this work explored automatic transistor sizing to improve circuit delay beyond the discrete drive strengths available in a conventional standard cell library. The approach was based on the observation that, for a given input slew and output load, a better sizing configuration may exist between the fixed options provided by the library.
+
+An automated framework was developed to explore this continuous sizing space. The framework parsed a synthesized Verilog netlist, mapped the logic instances to their transistor-level representations, and generated samples by varying eligible transistor widths within specified bounds. Cadence Spectre simulations were then used to measure propagation delay for the sampled configurations. The resulting dataset was preprocessed and used to train surrogate delay models, including linear regression, polynomial regression, and a multi-layer perceptron.
+
+The trained models were optimized to identify transistor widths with lower predicted delay. Linear models were optimized using PuLP, while polynomial and MLP models were optimized using L-BFGS-B. The selected widths were inserted back into the transistor-level netlist and evaluated through a final Spectre simulation. This completed the loop from simulation-based data generation to model-guided sizing and circuit-level verification.
+
+\section{Results and Promise of the Approach}
+
+A four-stage inverter chain in GPDK045 technology was used as the initial proof of concept. At an input slew of 20~ps and an output load of 5~fF, an exhaustive search over 10,000 discrete library combinations produced a best delay of 72.5~ps. Manual transistor resizing reduced this delay to 67~ps, while the automated approach achieved approximately 65.6~ps in circuit simulation. The framework was subsequently applied to a NAND-only full adder to evaluate its use beyond the inverter chain.
+
+These results demonstrated that continuous transistor sizing can reveal opportunities for delay improvement that are unavailable through discrete cell selection alone. They also showed the promise of combining circuit simulation, machine learning, and optimization to automate sizing exploration.
+
+\section{Physical Design Limitations}
+
+Despite the promising simulation results, the generated transistor widths could not be directly realized as valid standard cell layouts in the physical design flow used in this work. The optimization searched continuous width values subject to numerical bounds, but these bounds did not ensure compliance with the layout constraints required for physical implementation. Attempts to implement the generated sizing configurations resulted in significant design rule checking (DRC) violations.
+
+The approach also did not provide the expected area savings. The physical implementations occupied more area than the corresponding baseline cells, making the area outcome worse. Reducing selected transistor widths or obtaining a lower simulated delay therefore did not translate into a smaller physical cell. The optimization focused on delay and did not adequately account for the physical layout requirements that determine the final cell footprint.
+
+The final Spectre evaluation verified circuit-level delay behavior; it did not establish that the generated cells were DRC-clean or ready for physical implementation. Consequently, the earlier results support the promise of continuous sizing for delay optimization, but do not demonstrate an overall improvement in power, performance, and area. These limitations motivate a revised approach in which physical realizability, design rule compliance, and actual layout area are considered during cell generation and optimization.
+
+\chapter{Static Library Expansion}
+\label{chap:static-expansion}
+
+\section{Motivation}
+
+We investigated adding intermediate drive strengths to the standard cell library so that synthesis could explore additional choices with the existing optimization flow.
+
+Intermediate strengths may reduce delay or negative slack when the original library cannot meet a tight clock constraint. Delay reduction was the primary objective; power and cell usage were examined for trade-offs.
+
+This phase uses \emph{static library expansion}: additional cells are supplied before synthesis. Two experiments were performed against the same baseline, first using interpolated cell models and then using physically implemented intermediate inverter cells.
+
+\section{Library Construction}
+
+The baseline contains 36 cells, including two-input logic gates and inverters \texttt{invx1}, \texttt{invx2}, and \texttt{invx3}. Both extended libraries preserve all baseline cell data. 
+
+\subsection{Synthetic Library}
+
+The synthetic library contains 78 cells: the baseline and 42 interpolated additions. These comprise \texttt{INVX1.5} and \texttt{INVX2.5}, together with ten intermediate strengths for each of AND2, NAND2, NOR2, and OR2. For each two-input gate family, the added strengths are 1.5, 2.5, 3, 3.5, 4.5, 5, 5.5, 6.5, 7, and 7.5.
+
+Simple linear interpolation was used between available neighbouring strengths. For a target strength $s$ between anchors $s_L$ and $s_U$, a numerical quantity at instantiation condition $x$ is obtained as
+\begin{equation}
+\alpha=\frac{s-s_L}{s_U-s_L},
+\qquad
+y_s(x)=(1-\alpha)y_L(x)+\alpha y_U(x).
+\end{equation}
+For lookup-table quantities, $x$ denotes the relevant input-slew and output-load coordinates. Values are evaluated at common physical coordinates within the overlapping anchor domains. The supplied library does not extrapolate beyond the available strength or table domains.
+
+\subsection{Physically Implemented Modified Library}
+
+The modified library contains 45 cells: the baseline and nine intermediate inverters named \texttt{inv1p2}, \texttt{inv1p3}, \texttt{inv2p4}, \texttt{inv2p6}, \texttt{inv3p2}, \texttt{inv3p5}, \texttt{inv3p7}, \texttt{inv3p9}, and \texttt{invx2p5}. The numbers denote drive strengths.
+
+These inverters have physical layouts that passed design rule checking (DRC) and layout-versus-schematic checking (LVS). Their characterization used extracted parasitics, rather than interpolation. The work used Virtuoso and GPDK045 at the SS corner, with a supply voltage of 1.08~V and a temperature of $125\,^{\circ}\mathrm{C}$. The libraries use nonlinear delay model (NLDM) tables.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lrrp{6.1cm}}
+\hline
+Library & Total cells & Added cells & Nature of additions \\
+\hline
+Original & 36 & 0 & Baseline characterization \\
+Synthetic & 78 & 42 & Interpolated inverters and two-input gates \\
+Modified & 45 & 9 & Layout-verified, characterized inverters \\
+\hline
+\end{tabular}
+\caption{Libraries used for static expansion.}
+\label{tab:library-expansion}
+\end{table}
+
+\section{Experimental Setup}
+
+Both comparisons use the same original baseline, RTL designs, Genus synthesis script, and constraints. The ten benchmarks are \texttt{adder16}, \texttt{alu8}, \texttt{multiplier8}, \texttt{barrel\_shifter16}, \texttt{compare\_select32}, \texttt{decoder6x64}, \texttt{popcount32}, \texttt{sort4x8}, \texttt{crc32\_32}, and \texttt{crossbar4x16}.
+
+Input slew was fixed at 0.07~ns (70~ps), and output load at 0.05~pF (50~fF). The clock constraint was swept over 0.6, 0.8, 1.1, 1.4, 1.7, 2.0, 2.3, and 2.6~ns, producing 80 circuit--period combinations per library. Each constraint produces a separately synthesized implementation.
+
+The measurements are Genus synthesis results, without placement and routing of the benchmark circuits. Extracted cell characterization therefore does not make these complete-design measurements post-route results. Power is a vectorless synthesis estimate.
+
+For a metric $M$, the percentage gain is
+\begin{equation}
+G_M=100\,\frac{M_{\mathrm{baseline}}-M_{\mathrm{expanded}}}
+{M_{\mathrm{baseline}}}.
+\end{equation}
+Positive values indicate reductions. The timing-focused analysis below examines runs with negative baseline total negative slack (TNS). TNS is the sum of negative endpoint slacks: a less negative value indicates improvement, and zero indicates no reported negative slack. Timing closure is checked using both TNS and worst negative slack (WNS). Console results are rounded, so zero slack is interpreted at the available reporting precision.
+
+\section{Timing Improvement Under Tight Constraints}
+
+\subsection{Analysis of Baseline Timing Failures}
+
+The key question is whether extra library choices help when the baseline synthesis flow cannot meet its clock constraint. We therefore examine the 20 circuit--period combinations with negative baseline TNS, out of the 80 runs performed. This subset is defined using the baseline result, independently of whether either expanded library improves the outcome.
+
+Within these timing-limited runs, both the modified and synthetic libraries reduce critical-path delay in 13 of 20 cases (65\%). The modified library improves TNS in 14 of 20 cases, while the synthetic library improves TNS in 13 of 20. Thus, delay reduction is observed in a majority of the cases where the baseline flow leaves timing violations unresolved.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lrr}
+\hline
+Outcome in the 20 baseline-failing runs & Modified & Synthetic \\
+\hline
+Lower critical-path delay & 13/20 & 13/20 \\
+Less negative TNS or zero TNS & 14/20 & 13/20 \\
+Timing recovered to reported zero WNS and TNS & 0/20 & 2/20 \\
+\hline
+\end{tabular}
+\caption{Timing improvements within the subset having negative baseline TNS. Counts refer to circuit--period runs.}
+\label{tab:constrained-outcomes}
+\end{table}
+
+Benefits vary across runs: seven modified-library cases have higher delay; for the synthetic library, one is unchanged and six have higher delay.
+
+\subsection{Delay Improvements Across Benchmark Circuits}
+
+Table~\ref{tab:constrained-delay} shows representative improvements across circuits and clock constraints. Each percentage compares matched runs at one constraint.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrrr}
+\hline
+& Clock & \multicolumn{3}{c}{Delay (ns)} & \multicolumn{2}{c}{Delay reduction} \\
+Benchmark & (ns) & Baseline & Modified & Synthetic & Modified & Synthetic \\
+\hline
+\texttt{adder16} & 0.6 & 0.618 & 0.608 & 0.600 & +1.62\% & +2.91\% \\
+\texttt{alu8} & 0.6 & 0.943 & 0.868 & 0.939 & +7.95\% & +0.42\% \\
+\texttt{alu8} & 0.8 & 0.944 & 0.884 & 0.892 & +6.36\% & +5.51\% \\
+\texttt{decoder6x64} & 0.6 & 0.654 & 0.641 & 0.600 & +1.99\% & +8.26\% \\
+\texttt{popcount32} & 0.8 & 1.078 & 1.069 & 1.073 & +0.83\% & +0.46\% \\
+\texttt{sort4x8} & 1.1 & 1.458 & 1.439 & 1.443 & +1.30\% & +1.03\% \\
+\texttt{crc32\_32} & 0.8 & 1.067 & 1.046 & 1.045 & +1.97\% & +2.06\% \\
+\hline
+\end{tabular}
+\caption{Representative delay improvements where the baseline has negative TNS. All values use matched clock, slew, and load conditions.}
+\label{tab:constrained-delay}
+\end{table}
+
+For \texttt{alu8}, the physically implemented inverter additions reduce delay by 7.95\% at a 0.6~ns clock constraint and by 6.36\% at 0.8~ns. The synthetic library reduces delay by 5.51\% in the latter case. Both libraries also improve the reported delays of \texttt{popcount32}, \texttt{sort4x8}, and \texttt{crc32\_32} in the illustrated timing-limited configurations.
+
+Intermediate strengths therefore provide additional operating points when the baseline flow leaves timing unmet.
+
+\subsection{Slack Recovery and Timing Closure}
+
+The strongest recovery occurs when an expanded library changes a failing implementation into one with zero reported timing violations. At a 0.6~ns clock constraint, the synthetic \texttt{adder16} implementation improves delay from 0.618 to 0.600~ns. WNS changes from $-18$ to 0~ps, and TNS from $-98$ to 0~ps. For \texttt{decoder6x64}, delay improves from 0.654 to 0.600~ns, WNS from $-54$ to 0~ps, and TNS from $-54$ to 0~ps.
+
+The physically implemented inverter library also improves both cases. For \texttt{adder16}, TNS changes from $-98$ to $-25$~ps, reducing the violation magnitude by 74.49\%. For \texttt{decoder6x64}, TNS improves from $-54$ to $-41$~ps. These are partial recoveries, while the synthetic implementations reach reported timing closure.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{llrrr}
+\hline
+Benchmark and clock & Library & Delay (ns) & WNS (ps) & TNS (ps) \\
+\hline
+\texttt{adder16}, 0.6~ns & Baseline & 0.618 & $-18$ & $-98$ \\
+ & Modified & 0.608 & $-8$ & $-25$ \\
+ & Synthetic & 0.600 & 0 & 0 \\
+\hline
+\texttt{decoder6x64}, 0.6~ns & Baseline & 0.654 & $-54$ & $-54$ \\
+ & Modified & 0.641 & $-41$ & $-41$ \\
+ & Synthetic & 0.600 & 0 & 0 \\
+\hline
+\texttt{alu8}, 0.8~ns & Baseline & 0.944 & $-144$ & $-226$ \\
+ & Modified & 0.884 & $-84$ & $-121$ \\
+ & Synthetic & 0.892 & $-92$ & $-115$ \\
+\hline
+\texttt{crc32\_32}, 0.8~ns & Baseline & 1.067 & $-267$ & $-2244$ \\
+ & Modified & 1.046 & $-246$ & $-1295$ \\
+ & Synthetic & 1.045 & $-245$ & $-2089$ \\
+\hline
+\end{tabular}
+\caption{Full and partial slack recovery for representative baseline timing failures. Zero slack is interpreted at the reporting precision.}
+\label{tab:slack-recovery}
+\end{table}
+
+The benefits also extend to the aggregate endpoint violations. At 0.8~ns, \texttt{alu8} improves TNS from $-226$ to $-121$~ps with the modified library and to $-115$~ps with the synthetic library. For \texttt{crc32\_32}, the modified library reduces the TNS magnitude from 2244 to 1295~ps, a reduction of 42.29\%. These improvements reduce violation severity before full timing closure.
+
+Across the complete sweep, the synthetic library retains all 60 baseline-passing cases and recovers the two cases above, giving 62 timing-successful runs. These recoveries are the clearest evidence that an expanded choice set can resolve a timing constraint that the baseline synthesis flow did not satisfy.
+
+\section{Use of Intermediate Cells}
+
+The cell-usage records show that the expanded choices are actively selected in the timing-limited implementations. In the 20 baseline-failing runs, the added cells account for 9.02\%--36.59\% of instances with the modified library and 10.52\%--20.54\% with the synthetic library.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrr}
+\hline
+& Clock & \multicolumn{2}{c}{Modified library} & \multicolumn{2}{c}{Synthetic library} \\
+Benchmark & (ns) & Added/total & Share & Added/total & Share \\
+\hline
+\texttt{adder16} & 0.6 & 22/244 & 9.02\% & 32/247 & 12.96\% \\
+\texttt{alu8} & 0.6 & 188/659 & 28.53\% & 62/496 & 12.50\% \\
+\texttt{alu8} & 0.8 & 133/551 & 24.14\% & 93/561 & 16.58\% \\
+\texttt{decoder6x64} & 0.6 & 217/593 & 36.59\% & 75/713 & 10.52\% \\
+\texttt{popcount32} & 0.8 & 163/578 & 28.20\% & 109/568 & 19.19\% \\
+\texttt{sort4x8} & 1.1 & 201/711 & 28.27\% & 123/717 & 17.15\% \\
+\texttt{crc32\_32} & 0.8 & 511/1635 & 31.25\% & 332/1674 & 19.83\% \\
+\hline
+\end{tabular}
+\caption{Intermediate-cell instance counts in the representative baseline-failing runs. Repeated instances are counted separately.}
+\label{tab:constrained-cell-usage}
+\end{table}
+
+For the synthetic timing-recovery cases, \texttt{adder16} uses 32 intermediate cells out of 247 instances, while \texttt{decoder6x64} uses 75 out of 713. The modified \texttt{decoder6x64} design uses 217 of the added inverters out of 593 total instances. The tool therefore makes substantial use of the available intermediate strengths under timing pressure.
+
+The usage records connect the timing gains with mapped designs that select added cells. Individual contributions require tracing, since synthesis may also change the surrounding mapping.
+
+\section{Power and Performance Trade Off}
+
+Power is evaluated as a trade-off alongside the timing objective. In the synthetic recovery cases, estimated power rises from 1.23974 to 1.31133~mW for \texttt{adder16} and from 0.72441 to 1.26961~mW for \texttt{decoder6x64}: increases of 5.77\% and 75.26\% with reported timing closure.
+
+Some implementations improve both metrics. At 1.1~ns, synthetic \texttt{sort4x8} reduces delay from 1.458 to 1.443~ns and power from 2.58976 to 2.37438~mW. Candidate selection should assess power alongside the timing target. Physical area requires separate evaluation because the Liberty area fields are zero.
+
+\section{Conclusion}
+
+Static library expansion provides additional optimization choices when the baseline synthesis flow cannot meet its timing constraint. In the 20 runs with negative baseline TNS, each expanded library reduces critical-path delay in 13 cases. The physically implemented inverter library also reduces TNS in 14 cases, demonstrating that characterized intermediate cells can help reduce unresolved timing violations.
+
+The synthetic library recovers two failing cases to zero reported WNS and TNS, while retaining the baseline's existing timing-successful cases. Together with the recorded use of intermediate cells, these results support the promise of expanding the available strengths to improve timing under constrained conditions. Power must be assessed as part of the resulting implementation trade-off.
+
+This chapter explores a static expansion in which additional cells are provided before synthesis. The next chapter extends the idea to a dynamic library that generates or retrieves a suitable cell on demand, according to the requirements of an individual instance.
+
+
+\chapter{Dynamic Standard Cell Generation}
+\label{chap:dynamic-generation}
+
+\section{Motivation and Current Progress}
+
+A statically expanded library offers additional choices, but may still lack a suitable cell for a specific instantiation condition. The proposed next step is a dynamic library that supplies custom candidates during synthesis. The initial scope is individual inverter instances, followed by extension to other logic functions.
+
+Current work is at the proof-of-concept stage. We have traced cell-selection behaviour in the existing Yosys/ABC flow to investigate where custom candidates could be introduced. The current investigation follows the default flow without a custom ABC script.
+
+Physical design aspects are being investigated in parallel by M.Tech students. The mechanisms for realizing legal layouts and verifying generated candidates remain undecided. This chapter describes the proposed flow and future implementation, rather than completed dynamic-generation results.
+
+In addition to investigating the mapping flow, an initial
+system-level caching mechanism has been implemented at the
+Yosys-ABC boundary. It reuses previously generated ABC outputs
+when the input representation and technology library match.
+This serves as a proof of concept for result reuse. Integration
+with the proposed per-cell generation mechanism remains future work.
+
+\section{Integration with the Synthesis Flow}
+
+The intended flow can be organized conceptually into initial mapping, upsizing, downsizing, and final timing evaluation and cleanup. Yosys uses ABC for technology mapping. Its documented default Liberty flow includes explicit \texttt{upsize} and \texttt{dnsize} commands when an ABC constraint file is supplied; the corresponding default without that option omits these commands.\footnote{YosysHQ, \emph{Technology mapping}, command reference for \texttt{abc}, \url{https://yosyshq.readthedocs.io/projects/yosys/en/latest/cmd/index_passes_techmap.html}.}
+
+The main focus is candidate evaluation during sizing. A mapped circuit forms a graph of cells and nets. Timing information identifies critical or timing-sensitive regions, and candidate replacements are evaluated under their surrounding electrical conditions. The proposed extension would offer a generated or cached cell alongside existing candidates of the same logic function.
+
+\section{Area and Delay Objectives}
+
+The generator is intended to seek a useful improvement over an existing candidate under the same instantiation conditions. Let $A_r,D_r$ denote the reference candidate's area and delay, and $A_g,D_g$ the generated candidate's values. Three objectives are considered:
+\begin{enumerate}
+    \item \textbf{Downsizing:} lower area at the same delay, $A_g<A_r$ and $D_g=D_r$.
+    \item \textbf{Upsizing:} lower delay at the same area, $D_g<D_r$ and $A_g=A_r$.
+    \item \textbf{Joint improvement:} lower delay and lower area, $D_g<D_r$ and $A_g<A_r$.
+\end{enumerate}
+Numerical tolerances for equal area or delay will be defined during implementation. A downsizing replacement must also preserve the applicable timing requirement.
+
+These objectives seek candidates that improve the available area--delay Pareto frontier. A candidate dominates another if it is no worse in both metrics and strictly better in at least one under comparable conditions. The desired target may not be physically achievable. If no acceptable cell can be generated and verified, the flow must retain an existing valid choice.
+
+\section{System-Level Caching}
+\label{sec:system-cache}
+
+\subsection{Investigation of Yosys and ABC Internals}
+
+Before implementing the caching mechanism, the internal implementation of Yosys and ABC was investigated to identify where the computationally expensive optimization takes place and how its results could be reused.
+
+The initial investigation focused on the ABC source code, particularly the mapping implementation under \texttt{abc/src/map/mapper/}. The objective was to understand how ABC represents logic networks, evaluates possible mappings, and selects optimized standard cells.
+
+Several components of the mapping implementation were studied:
+
+\begin{itemize}
+    \item \textbf{AIG (And-Inverter Graph):} Studied the graph representation used internally by ABC to represent Boolean logic.
+
+    \item \textbf{Cut enumeration:} Investigated \texttt{mapperCut.c}, which identifies possible cuts in the logic network. These cuts represent sub-networks that can potentially be implemented using individual standard cells.
+
+    \item \textbf{Supergates:} Studied how supergates represent combinations of library cells and are used to identify suitable implementations for the enumerated cuts.
+
+    \item \textbf{Existing caching mechanism:} Investigated the existing caching implementation for six-input logic functions. The relevant data structure uses the hierarchy:
+    \[
+        \texttt{pFanins} \rightarrow
+        \texttt{pRoot} \rightarrow
+        \texttt{pNext}
+    \]
+    A hash table indexed using \texttt{uTruthc[]} stores corresponding \texttt{Map\_Super\_T} entries.
+
+    \item \textbf{PPA-dependent mapping:} Investigated how mapping decisions depend on timing requirements and arrival times. An important observation was that the optimal implementation of a cut is not necessarily unique: different implementations may be preferable under different timing and area constraints.
+\end{itemize}
+
+One possible extension considered during this investigation was to cache the Pareto frontier of implementations rather than storing only a single optimal result. This would allow different implementations to be reused depending on the required power, performance, and area (PPA) trade-offs.
+
+The investigation initially focused on the \texttt{map} command in ABC. However, after adding debugging statements to inspect truth tables and delay values, it was observed that these statements were not executed when running the synthesis flow through Yosys.
+
+Further investigation revealed that the mapping implementation initially studied belonged to an older ABC mapping flow. The current flow uses ABC9, which invokes the \texttt{\&nf} pass for technology mapping.
+
+This established that directly modifying the older mapper would not affect the synthesis flow being used.
+
+\subsection{Choice of System-Level Caching}
+
+Although per-node caching was initially considered, implementing it would require modifications to the internal ABC mapping and optimization algorithms.
+
+To simplify the initial implementation and avoid modifying the existing optimization algorithm, a system-level caching approach was selected.
+
+Instead of caching individual mapping decisions, the complete optimized output of ABC is stored and reused for subsequent synthesis runs with identical inputs.
+
+The caching mechanism was therefore implemented at the boundary between Yosys and ABC.
+
+\subsection{Yosys--ABC Integration}
+
+The existing Yosys synthesis flow was examined, particularly the implementation in:
+
+\begin{center}
+\texttt{yosys/passes/techmap/abc.cc}
+\end{center}
+
+Three important functions were studied:
+
+\begin{itemize}
+    \item \texttt{AbcModuleState::prepare\_module()}: Prepares the module for ABC execution and generates the necessary input files and configuration.
+
+    \item \texttt{RunAbcState::run()}: Executes the ABC script on the generated input network.
+
+    \item \texttt{AbcModuleState::extract()}: Processes the resulting ABC output and extracts the optimized network back into the Yosys design.
+\end{itemize}
+
+The relevant execution flow is:
+
+\begin{enumerate}
+    \item Yosys converts the input network into an intermediate BLIF representation named \texttt{input.blif}.
+
+    \item The technology library is converted into the SCL representation, producing \texttt{lib.scl}.
+
+    \item Both files are passed to ABC, which performs technology mapping and optimization.
+
+    \item ABC generates an optimized network in \texttt{output.blif}.
+
+    \item Yosys reads the optimized output and incorporates it into the design.
+\end{enumerate}
+
+Since the optimized \texttt{output.blif} contains the result required by the subsequent Yosys extraction stage, it can be stored and reused without invoking ABC again.
+
+The caching logic was consequently introduced inside \texttt{RunAbcState::run()}, before the normal ABC execution code.
+
+\subsection{Cache Key Generation}
+
+A cache key must uniquely identify the synthesis input and the technology library used to generate the optimized result.
+
+SHA-256 hashing was selected to generate hashes for the input BLIF and technology library.
+
+Let:
+
+\[
+H_{\mathrm{BLIF}} =
+\operatorname{SHA256}(\texttt{input.blif})
+\]
+
+\[
+H_{\mathrm{SCL}} =
+\operatorname{SHA256}(\texttt{lib.scl})
+\]
+
+The combined cache key is:
+
+\[
+K = H_{\mathrm{BLIF}} \; || \; \_ \; || \;
+H_{\mathrm{SCL}}
+\]
+
+The corresponding cache filename is:
+
+\[
+\texttt{<BLIF\_hash>\_<SCL\_hash>.cache}
+\]
+
+All cached results are stored inside a directory named:
+
+\begin{center}
+\texttt{.yosys\_caching\_dir/}
+\end{center}
+
+This directory is created inside the current working directory.
+
+The cache therefore maintains separate optimized outputs for different input networks and technology libraries.
+
+\subsection{Cache Lookup and Execution Flow}
+
+The caching mechanism introduces three possible execution paths.
+
+\begin{enumerate}
+    \item \textbf{Cache directory creation failure:}
+
+    The implementation attempts to create the caching directory using \texttt{mkdir()}.
+
+    If directory creation fails for a reason other than the directory already existing, an error is reported.
+
+    \item \textbf{Cache directory exists:}
+
+    The generated cache key is checked against the existing files in the caching directory.
+
+    If a matching entry is found, the cached file is copied to the current ABC working directory as \texttt{output.blif}.
+
+    ABC execution is skipped, and the function returns with the cached output available for the subsequent Yosys extraction stage.
+
+    If no matching entry is found, normal ABC execution is performed.
+
+    \item \textbf{Normal ABC execution:}
+
+    If the cache directory does not exist or the requested cache entry is unavailable, ABC executes the synthesis script normally.
+
+    Once ABC completes successfully, the generated \texttt{output.blif} is copied into the caching directory using the generated cache key as its filename.
+\end{enumerate}
+
+The whole execution flow is illustrated in Figure~\ref{fig:system-cache-flow}.
+
+\begin{figure}[H]
+    \centering
+    \begin{tikzpicture}[
+        node distance=1.4cm,
+        every node/.style={font=\small},
+        process/.style={
+            rectangle,
+            rounded corners,
+            draw,
+            align=center,
+            minimum width=4.2cm,
+            minimum height=0.85cm,
+        },
+        decision/.style={
+            diamond,
+            draw,
+            align=center,
+            aspect=2,
+            inner sep=2pt
+        },
+        arrow/.style={->, thick}
+    ]
+
+    \node[process] (input) {Generate input.blif and lib.scl};
+    \node[process, below=of input] (hash)
+        {Compute SHA-256 hashes and cache key};
+    \node[process, below=of hash] (mkdir)
+        {Create/check caching directory};
+    \node[decision, below=1.4cm of mkdir] (exists)
+        {Cache entry exists?};
+
+    \node[process, below left=1.5cm and 2.5cm of exists] (hit)
+        {Copy cached output.blif\\to ABC working directory};
+    \node[process, below right=1.5cm and 2.5cm of exists] (abc)
+        {Execute ABC synthesis};
+    \node[process, below=1.3cm of abc] (store)
+        {Store output.blif in cache};
+
+    \node[process, below=5.0cm of exists] (extract)
+        {Continue with Yosys output extraction};
+
+    \draw[arrow] (input) -- (hash);
+    \draw[arrow] (hash) -- (mkdir);
+    \draw[arrow] (mkdir) -- (exists);
+
+    \draw[arrow] (exists) -- node[above left] {Yes} (hit);
+    \draw[arrow] (exists) -- node[above right] {No} (abc);
+
+    \draw[arrow] (abc) -- (store);
+    \draw[arrow] (hit) |- (extract);
+    \draw[arrow] (store) |- (extract);
+
+    \end{tikzpicture}
+    \caption{System-level caching flow integrated into Yosys--ABC execution.}
+    \label{fig:system-cache-flow}
+\end{figure}
+
+\subsection{Cache-Key Stability}
+
+During initial testing, cache misses were observed in two situations where a cache hit was expected:
+
+\begin{itemize}
+    \item Changing the source Verilog filename.
+    \item Changing the ordering of the input signals.
+\end{itemize}
+
+Both situations produced different cache keys despite the underlying logic being equivalent.
+
+Further investigation revealed that Yosys was adding comments to the generated BLIF file containing signal names and identifiers. These comments were included in the SHA-256 computation and consequently affected the cache key.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{assets/blif_comments.png}
+    \caption{Comments generated by Yosys in the input.blif file}
+    \label{fig:blif_comments}
+\end{figure}
+
+The following code in the BLIF generation implementation was responsible for generating these comments:
+
+\begin{center}
+\begin{lstlisting}[language=C++, frame=single, numbers=left]
+for (auto &si : signal_list)
+    fprintf(f, "# ys__n%-5d %s\n",
+            si.id, si.bit_str.c_str());
+\end{lstlisting}
+\end{center}
+
+The code was disabled so that these additional comments would no longer be generated.
+
+This resolved the observed cache-key differences associated with the source filename and input ordering in the tested cases.
+
+The issue highlighted the importance of using a stable intermediate representation for content-based caching. Even metadata that does not affect the actual logic can influence a hash if the complete intermediate file is used directly.
+
+\subsection{Experimental Evaluation}
+
+After implementing the caching mechanism and resolving the cache-key stability issue, an initial performance evaluation was conducted.
+
+The objective was to compare the original synthesis flow against the modified flow under cache-hit and cache-miss conditions.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{assets/baseline_status.png}
+    \caption{Baseline Yosys source code compared with the modified code with cache implementation}
+    \label{fig:baseline_status}
+\end{figure}
+
+The Boolean function used for the experiment was:
+
+\[
+f(a,b,c)=ab+bc+ca
+\]
+
+Three configurations were evaluated:
+
+\begin{enumerate}
+    \item \textbf{Baseline:} Original Yosys synthesis flow without the caching mechanism.
+
+    \item \textbf{Cache Hit:} Modified Yosys flow with an existing matching cache entry. ABC execution is skipped and the previously optimized output is reused.
+
+    \item \textbf{Cache Miss:} Modified Yosys flow without a matching cache entry. ABC executes normally and the generated output is stored in the cache.
+\end{enumerate}
+
+Ten runs were performed for each configuration, resulting in thirty measurements.
+
+\subsubsection{Execution Time Measurements}
+
+The recorded wall-clock execution times are shown in Table~\ref{tab:cache-times}.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{c c c c}
+\hline
+\textbf{Run} & \textbf{Baseline} &
+\textbf{Cache Hit} & \textbf{Cache Miss} \\
+\hline
+1  & 190 & 110 & 210 \\
+2  & 180 & 60  & 210 \\
+3  & 130 & 60  & 130 \\
+4  & 110 & 70  & 200 \\
+5  & 110 & 120 & 120 \\
+6  & 180 & 50  & 120 \\
+7  & 110 & 70  & 130 \\
+8  & 120 & 70  & 130 \\
+9  & 110 & 100 & 120 \\
+10 & 180 & 110 & 200 \\
+\hline
+\textbf{Mean} & \textbf{142} &
+\textbf{82} & \textbf{157} \\
+\hline
+\end{tabular}
+\caption{Wall-clock execution times for the three configurations (ms).}
+\label{tab:cache-times}
+\end{table}
+
+\subsubsection{Statistical Analysis}
+
+The arithmetic mean execution time was calculated as:
+
+\[
+\overline{T} =
+\frac{1}{N}\sum_{i=1}^{N}T_i
+\]
+
+The sample standard deviation was calculated as:
+
+\[
+s =
+\sqrt{
+\frac{1}{N-1}
+\sum_{i=1}^{N}
+(T_i-\overline{T})^2
+}
+\]
+
+The resulting statistics are presented in Table~\ref{tab:cache-stats}.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{l c c c}
+\hline
+\textbf{Configuration} & \textbf{Mean (ms)} &
+\textbf{Median (ms)} & \textbf{Std. Dev. (ms)} \\
+\hline
+Baseline & 142 & 125 & 35.53 \\
+Cache Hit & 82 & 70 & 25.30 \\
+Cache Miss & 157 & 130 & 41.65 \\
+\hline
+\end{tabular}
+\caption{Statistical summary of cache benchmark results.}
+\label{tab:cache-stats}
+\end{table}
+
+\subsubsection{Cache-Hit Performance Improvement}
+
+The primary objective of the caching mechanism is to reduce execution time when a previously optimized result is available.
+
+The percentage reduction in execution time is:
+
+\[
+\text{Improvement} =
+\frac{T_{\mathrm{baseline}}-T_{\mathrm{hit}}}
+{T_{\mathrm{baseline}}}\times100
+\]
+
+Substituting the measured values:
+
+\[
+=
+\frac{142-82}{142}\times100
+\]
+
+\[
+\boxed{\text{Improvement}=42.25\%}
+\]
+
+The corresponding speedup is:
+
+\[
+\text{Speedup} =
+\frac{T_{\mathrm{baseline}}}{T_{\mathrm{hit}}}
+=
+\frac{142}{82}
+\]
+
+\[
+\boxed{\text{Speedup}\approx1.73\times}
+\]
+
+Thus, for the tested Boolean function, the cache-hit configuration reduced mean wall-clock execution time by approximately 42.25\% compared with the baseline.
+
+\subsubsection{Cache-Miss Overhead}
+
+When no matching cache entry is available, ABC executes normally, but the additional cache-related operations introduce overhead.
+
+The measured cache-miss overhead is:
+
+\[
+\text{Overhead} =
+\frac{T_{\mathrm{miss}}-T_{\mathrm{baseline}}}
+{T_{\mathrm{baseline}}}\times100
+\]
+
+\[
+=
+\frac{157-142}{142}\times100
+\]
+
+\[
+\boxed{\text{Overhead}\approx10.56\%}
+\]
+
+This additional overhead is associated with hash computation, cache-directory checks, cache lookup, and storing the generated output.
+
+Although the initial execution is slower, the stored result can be reused in subsequent runs with matching inputs.
+
+\subsubsection{Yosys Runtime Breakdown}
+
+The runtime percentages reported by Yosys were also examined to understand the effect of caching on individual synthesis stages.
+
+The average percentages across the ten runs are presented in Table~\ref{tab:cache-breakdown}.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{l c c c}
+\hline
+\textbf{Configuration} & \textbf{ABC (\%)} &
+\textbf{read\_verilog (\%)} & \textbf{Other (\%)} \\
+\hline
+Baseline & 60.5 & 28.1 & 11.4 \\
+Cache Hit & 17.5 & 59.4 & 23.1 \\
+Cache Miss & 63.2 & 26.1 & 10.7 \\
+\hline
+\end{tabular}
+\caption{Average Yosys runtime distribution across commands.}
+\label{tab:cache-breakdown}
+\end{table}
+
+A significant change can be observed in the cache-hit configuration. The reported ABC-stage percentage decreases from approximately 60.5\% in the baseline to 17.5\% in the cache-hit configuration.
+
+This is consistent with the implementation, where the cached output is reused instead of executing the ABC synthesis process.
+
+The relative contribution of \texttt{read\_verilog} increases because the overall execution time is reduced and the remaining operations account for a larger fraction of the total runtime.
+
+\subsubsection{Graphical Results}
+
+The benchmark measurements were also visualized using Python and Matplotlib.
+
+Figure~\ref{fig:cache-benchmark} presents the mean execution time with standard-deviation error bars, along with the average runtime distribution across ABC, \texttt{read\_verilog}, and other Yosys commands.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\textwidth]
+    {assets/plot.png}
+    \caption{Comparison of baseline, cache-hit, and cache-miss execution times and runtime distributions.}
+    \label{fig:cache-benchmark}
+\end{figure}
+
+\subsection{Break-Even Cache Hit Rate}
+
+Although a cache hit reduces synthesis time, a cache miss introduces
+additional overhead due to cache lookup and hashing. Therefore, the
+overall benefit depends on the fraction of synthesis operations that
+result in cache hits.
+
+Let $p$ denote the cache-hit rate. Using the measured average runtimes
+of 82\,ms for a cache hit, 157\,ms for a cache miss, and 142\,ms for
+the baseline, the expected runtime can be expressed as:
+
+\[
+T_{\mathrm{avg}} = p \cdot T_{\mathrm{hit}} + (1-p) \cdot T_{\mathrm{miss}}
+\]
+
+For the caching mechanism to perform at least as well as the baseline:
+
+\[
+82 \cdot p + 157 \cdot (1-p) \leq 142
+\]
+
+Solving this inequality gives:
+
+\[
+\boxed{p \geq 0.20 \quad \text{or} \quad 20\%}
+\]
+
+Thus, a cache-hit rate of at least 20\% is required to compensate
+for the additional overhead introduced by cache misses. This means
+that one cache hit provides sufficient time savings to offset the
+overhead of approximately four cache misses.
+
+Note that this 20\% break-even estimate is based on the measured mean runtimes for the chosen
+boolean function, not a guaranteed threshold for all workloads.
+
+The result indicates that the proposed caching mechanism can provide
+a net performance benefit even with a relatively modest hit rate.
+However, achieving this threshold in practice depends on how
+frequently functionally similar circuits occur in the synthesis
+workload. Since cache hits are based on functional similarity rather
+than exact source-file identity, the effectiveness of the mechanism
+will depend on the ability to identify and reuse equivalent
+implementations across different circuit descriptions.
+
+\subsection{Discussion}
+
+The initial benchmark demonstrates that the implemented caching mechanism can reduce synthesis execution time when a matching cache entry is available.
+
+For the tested Boolean function, the mean execution time decreased from 142 ms to 82 ms, representing a reduction of approximately 42.25\%.
+
+The cache-miss configuration exhibited an overhead of approximately 10.56\% compared with the baseline. This is the additional cost of maintaining and populating the cache.
+
+The results indicate that the effectiveness of the caching mechanism depends on the frequency of cache hits. For workloads involving repeated synthesis of identical inputs and technology libraries, the initial cache-population overhead can be amortized across subsequent executions.
+
+However, these measurements represent an initial proof of concept using a relatively small Boolean function. Further evaluation with larger RTL designs and more complex synthesis workloads is necessary to establish the scalability and general effectiveness of the approach.
+
+\subsection{Limitations and Future Extensions}
+
+The current implementation operates at the complete-circuit level. It stores the final optimized ABC output rather than individual mapping decisions.
+
+This provides a relatively simple mechanism for reusing synthesis results without modifying ABC's internal optimization algorithms. However, it also means that a change in the input network results in a different cache key, even if only a small portion of the circuit has changed.
+
+The initial implementation can be extended in several directions:
+
+\begin{itemize}
+    \item \textbf{Per-node caching:} Cache individual mapping results to allow reuse across
+        different sub-circuits containing similar logic structures.
+
+    \item \textbf{PPA-aware caching:} Store multiple implementations representing different points on the Pareto frontier, allowing selection based on timing requirements and other optimization constraints.
+
+    \item \textbf{Improved cache keys:} Incorporate all synthesis configuration parameters that can influence the generated output, in addition to the input network and technology library.
+
+    \item \textbf{Larger benchmark evaluation:} Evaluate cache performance using more complex RTL designs to understand how the speedup scales with synthesis complexity.
+\end{itemize}
+
+The current system-level implementation establishes the initial caching infrastructure. Further integration with the proposed dynamic standard cell generation flow can allow generated cells and their characterization data to be reused across subsequent synthesis runs.
+
+
+\section{Proposed Per Cell Generation Flow}
+
+The proposed sequence uses instantiation conditions to set an area--delay target, predicts transistor widths, and evaluates the resulting cell as an additional synthesis candidate. A cache lookup precedes new generation.
+
+\begin{enumerate}
+    \item \textbf{Capture the context.} Obtain the required logic function, PVT corner, input slew, output load, timing requirement, relevant transition information, and existing candidate's area and delay.
+
+    \item \textbf{Set the target.} Decide whether the opportunity calls for lower area at the same delay, lower delay at the same area, or improvement in both. The target is specific to the instance and its conditions.
+
+    \item \textbf{Check the cache.} Search for a compatible cell of the same function and PVT with matching or sufficiently close slew and load conditions. Re-evaluate it under the actual conditions before acceptance.
+
+    \item \textbf{Predict transistor widths.} If no suitable cached cell is available, use the target and conditions to predict a transistor-width vector $\mathbf{W}$.
+
+    \item \textbf{Generate and verify the candidate.} Develop the layout-generation and characterization interface with the parallel physical design effort.
+
+    \item \textbf{Evaluate the replacement.} Make the candidate available to the sizing routine, update affected loading and timing information, and retain it only if the objective and network timing checks are satisfied.
+
+    \item \textbf{Store reusable cells.} Retain validated cell descriptions and characterization so that later requests can reuse them.
+\end{enumerate}
+
+The mechanism operates per cell, beginning with inverters. Repeated decisions may improve a path or complete circuit, and may give performance or area gains.
+
+\section{Cache and Dynamic Library}
+
+The cache is intended to reduce repeated prediction and characterization. Lookup will consider logic function, PVT, input slew, and output load. Each entry should retain its cell description, transistor widths, available characterization, area, and validation status.
+
+A sufficiently close entry may be reused rather than generating a new cell. Matching tolerances and selection policies remain to be determined, and the candidate must be checked at its current conditions. Predicted candidates must remain distinguishable from cells that have completed physical verification.
+
+The cache thus becomes a reusable dynamic library. Cells generated for earlier requests may support subsequent instances or designs, while new cells are added when stored choices cannot satisfy the requested target.
+
+\section{Future Work and Evaluation}
+
+The next stage is to implement the candidate interface within Yosys/ABC, beginning with inverter sizing. This includes identifying the interception point, registering generated cells, ensuring that accepted cells are represented correctly in the output netlist, and establishing a reproducible baseline using the unmodified tool. The width predictor, physical generation procedure, characterization method, and cache will then be integrated progressively.
+
+Evaluation will compare the unmodified flow, static library expansion, and dynamic generation across different RTL designs under matched constraints. Measurements will include critical-path delay, WNS, total negative slack, timing success, power, and physical area when available. Relevant figures of merit will be defined consistently with those measurements; lower delay alone does not establish improvement in every figure of merit.
+
+The evaluation will also measure synthesis runtime, generation and characterization overhead, the number of new cells, cache reuse, and agreement between predicted and verified performance. Functional equivalence and physical validity will be checked as the corresponding implementation becomes available.
+
+This work will be continued by implementing the proposed flow in Yosys/ABC and testing it against a range of RTL designs to determine whether on-demand standard cell generation improves timing and the selected figures of merit, and at what computational and physical implementation cost.
+
+\end{document}

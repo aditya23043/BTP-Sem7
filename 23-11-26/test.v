@@ -1,4 +1,4 @@
-module test (
+module foo (
     input  a, b, c, d,
     output y
 );
